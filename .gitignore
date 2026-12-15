@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+ENV/
+
+# Secrets & Credentials
+.env
+credentials.json
+google_credentials.json
+
+# Local Database & Backups
+data/
+*.db
+*.sqlite3
+*.enc
+*.zip
+
+# IDE
+.vscode/
+.idea/

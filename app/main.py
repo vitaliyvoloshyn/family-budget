@@ -7,7 +7,7 @@ import uvicorn
 from aiogram import Bot, Dispatcher
 from fastapi import FastAPI
 
-from app.bot.handlers import commands, free_input
+from app.bot.handlers import commands, free_input, receipts
 from app.bot.middlewares.auth import AuthMiddleware
 from app.config import settings
 from app.db.seed import run_seed
@@ -28,7 +28,9 @@ def create_bot_and_dispatcher() -> tuple[Bot, Dispatcher]:
     dp.callback_query.middleware(auth_middleware)
 
     dp.include_router(commands.router)
+    dp.include_router(receipts.router)
     dp.include_router(free_input.router)
+
     return bot, dp
 
 

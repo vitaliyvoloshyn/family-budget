@@ -26,7 +26,9 @@ dependencies = [
     "pyzbar (>=0.1.9,<0.2.0)",
     "opencv-python-headless (>=5.1.0.95,<6.0.0.0)",
     "pymupdf (>=2.2,<3.0)",
-    "pillow (>=13.0.0,<14.0.0)"
+    "pillow (>=13.0.0,<14.0.0)",
+    "openpyxl (>=3.1.5,<4.0.0)",
+    "matplotlib (>=3.11.2,<4.0.0)"
 ]
 
 

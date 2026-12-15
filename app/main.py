@@ -12,6 +12,11 @@ from app.bot.middlewares.auth import AuthMiddleware
 from app.config import settings
 from app.db.seed import run_seed
 
+from pathlib import Path
+from fastapi.responses import HTMLResponse
+from app.web.routers import analytics, dashboard
+
+
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
@@ -57,6 +62,18 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
 
 
 app = FastAPI(title="Family Budget Service", lifespan=lifespan)
+app.include_router(dashboard.router)
+app.include_router(analytics.router)
+
+WEBAPP_HTML_PATH = Path(__file__).resolve().parent / "web" / "templates" / "index.html"
+
+
+@app.get("/webapp", response_class=HTMLResponse)
+async def serve_webapp() -> HTMLResponse:
+    if not WEBAPP_HTML_PATH.exists():
+        return HTMLResponse("<h1>WebApp template not found</h1>", status_code=404)
+    return HTMLResponse(WEBAPP_HTML_PATH.read_text(encoding="utf-8"))
+
 
 
 @app.get("/health")

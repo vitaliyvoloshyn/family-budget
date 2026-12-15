@@ -8,6 +8,8 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from aiogram.types import BufferedInputFile, Message
+from app.services.chart_service import ChartService
 from app.bot.keyboards.reply import (
     BTN_BALANCES,
     BTN_DEBTS,
@@ -57,12 +59,22 @@ async def handle_scan_qr_hint(message: Message) -> None:
 
 
 @router.message(F.text == BTN_MONTHLY_REPORT)
-async def handle_monthly_report_hint(message: Message) -> None:
-    await message.answer(
-        "📈 <b>Графічний звіт за місяць</b>\n\n"
-        "Генерація PNG-діаграм буде підключена разом з аналітикою в Етапі 5.",
-        parse_mode="HTML",
-    )
+async def handle_monthly_report(
+    message: Message,
+    session: AsyncSession,
+) -> None:
+    wait_msg = await message.answer("📊 Формую графічний звіт за поточний місяць...")
+    chart_service = ChartService(session)
+    png_bytes, caption = await chart_service.generate_monthly_expense_chart()
+
+    await wait_msg.delete()
+    if png_bytes is None:
+        await message.answer(caption, parse_mode="HTML")
+        return
+
+    photo = BufferedInputFile(png_bytes, filename="monthly_report.png")
+    await message.answer_photo(photo=photo, caption=caption, parse_mode="HTML")
+
 
 
 @router.message(F.text == BTN_BALANCES)

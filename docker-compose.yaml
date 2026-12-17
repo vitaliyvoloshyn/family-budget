@@ -1,0 +1,13 @@
+services:
+    app:
+        build: .
+        container_name: family_budget_app
+        restart: unless-stopped
+        env_file:
+            - .env
+        environment:
+            DATABASE_URL: sqlite+aiosqlite:///./data/family_budget.db
+        volumes:
+            - ./data:/app/data
+        ports:
+            - "8050:8050"

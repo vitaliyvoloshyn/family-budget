@@ -31,6 +31,8 @@ class TransactionCreateInput:
     tx_type: TransactionType
     amount: Decimal
     items: list[TransactionItemInput]
+    to_account_id: int | None = None
+    amount_to: Decimal | None = None
     project_id: int | None = None
     merchant: str | None = None
     comment: str | None = None
@@ -54,16 +56,19 @@ class TransactionService:
 
         tx = Transaction(
             account_id=account.id,
+            to_account_id=data.to_account_id,
             user_id=data.user_id,
             project_id=data.project_id,
             type=data.tx_type,
             amount_from=data.amount,
+            amount_to=data.amount_to,
             base_currency_amount=base_amount,
             merchant=data.merchant.strip() if data.merchant else None,
             comment=data.comment.strip() if data.comment else None,
             receipt_url=data.receipt_url,
             created_at=data.created_at or datetime.now(),
         )
+
         self.session.add(tx)
         await self.session.flush()
 

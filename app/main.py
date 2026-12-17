@@ -1,21 +1,19 @@
 import asyncio
 import logging
-from contextlib import asynccontextmanager
 from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
+from pathlib import Path
 
 import uvicorn
 from aiogram import Bot, Dispatcher
 from fastapi import FastAPI
+from fastapi.responses import HTMLResponse
 
 from app.bot.handlers import commands, free_input, receipts
 from app.bot.middlewares.auth import AuthMiddleware
 from app.config import settings
 from app.db.seed import run_seed
-
-from pathlib import Path
-from fastapi.responses import HTMLResponse
-from app.web.routers import analytics, dashboard
-
+from app.web.routers import analytics, auth, dashboard
 
 logging.basicConfig(
     level=logging.INFO,
@@ -40,12 +38,16 @@ def create_bot_and_dispatcher() -> tuple[Bot, Dispatcher]:
 
 
 @asynccontextmanager
-async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
+async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:  # noqa: UP043
     await run_seed()
     bot, dp = create_bot_and_dispatcher()
 
     polling_task = asyncio.create_task(
-        dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())
+        dp.start_polling(
+            bot,
+            allowed_updates=dp.resolve_used_update_types(),
+            handle_signals=False,
+        )
     )
     logger.info("Telegram bot polling started.")
 
@@ -53,16 +55,19 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
         yield
     finally:
         logger.info("Shutting down Telegram bot...")
+        if dp._running:  # type: ignore
+            await dp.stop_polling()
         polling_task.cancel()
         try:
-            await polling_task
-        except asyncio.CancelledError:
+            await asyncio.wait_for(polling_task, timeout=3.0)
+        except asyncio.CancelledError, TimeoutError:
             pass
         await bot.session.close()
 
 
 app = FastAPI(title="Family Budget Service", lifespan=lifespan)
 app.include_router(dashboard.router)
+app.include_router(auth.router)
 app.include_router(analytics.router)
 
 WEBAPP_HTML_PATH = Path(__file__).resolve().parent / "web" / "templates" / "index.html"
@@ -73,7 +78,6 @@ async def serve_webapp() -> HTMLResponse:
     if not WEBAPP_HTML_PATH.exists():
         return HTMLResponse("<h1>WebApp template not found</h1>", status_code=404)
     return HTMLResponse(WEBAPP_HTML_PATH.read_text(encoding="utf-8"))
-
 
 
 @app.get("/health")

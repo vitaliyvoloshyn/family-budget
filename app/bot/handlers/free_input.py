@@ -66,7 +66,7 @@ async def handle_voice_input(
             mime_type=message.voice.mime_type or "audio/ogg",
             categories=categories,
         )
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         await wait_msg.edit_text(f"⚠️ Помилка розпізнавання голосу: {exc}")
         return
 
@@ -86,7 +86,7 @@ async def handle_text_input(
     try:
         categories = await _get_all_categories(session)
         operations = await gemini_service.parse_text(message.text, categories)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         await wait_msg.edit_text(f"⚠️ Помилка ШІ-парсера: {exc}")
         return
 
@@ -114,7 +114,9 @@ async def _process_parsed_operations(
         account_types=[AccountType.CARD, AccountType.CASH],
     )
     if not accounts:
-        await status_msg.edit_text("⚠️ Спочатку створіть хоча б один рахунок (картку або готівку).")
+        await status_msg.edit_text(
+            "⚠️ Спочатку створіть хоча б один рахунок (картку або готівку)."
+        )
         return
 
     target_currency = operations[0].currency.upper()
@@ -159,7 +161,7 @@ async def handle_draft_action(
     if action == "cancel":
         DRAFTS.pop(callback_data.draft_id, None)
         if callback.message:
-            await callback.message.edit_text("❌ Операцію скасовано.") # type: ignore
+            await callback.message.edit_text("❌ Операцію скасовано.")  # type: ignore
         await callback.answer()
         return
 
@@ -170,7 +172,7 @@ async def handle_draft_action(
             account_types=[AccountType.CARD, AccountType.CASH, AccountType.SAVINGS],
         )
         if callback.message:
-            await callback.message.edit_reply_markup( # type: ignore
+            await callback.message.edit_reply_markup(  # type: ignore
                 reply_markup=get_account_selection_keyboard(
                     callback_data.draft_id, accounts
                 )
@@ -180,7 +182,7 @@ async def handle_draft_action(
 
     if action == "back":
         if callback.message:
-            await callback.message.edit_reply_markup( # type: ignore
+            await callback.message.edit_reply_markup(  # type: ignore
                 reply_markup=get_draft_confirmation_keyboard(callback_data.draft_id)
             )
         await callback.answer()
@@ -213,7 +215,7 @@ async def handle_select_account(
     text = await _render_draft_card(session, draft, account, categories)
 
     if callback.message:
-        await callback.message.edit_text( # type: ignore
+        await callback.message.edit_text(  # type: ignore
             text,
             reply_markup=get_draft_confirmation_keyboard(callback_data.draft_id),
             parse_mode="HTML",
@@ -264,7 +266,10 @@ async def _commit_draft(
         sign = "-" if tx_type == TransactionType.EXPENSE else "+"
         saved_lines.append(f"• {op.item_name} ({cat_label}): <b>{sign}{amount:.2f}</b>")
 
-        if tx_type == TransactionType.EXPENSE and op.category_id not in checked_categories:
+        if (
+            tx_type == TransactionType.EXPENSE
+            and op.category_id not in checked_categories
+        ):
             checked_categories.add(op.category_id)
             status = await budget_service.get_category_status(op.category_id)
             if status and status.percent_used >= Decimal("100.0"):
@@ -284,9 +289,8 @@ async def _commit_draft(
         result_text += "\n\n" + "\n".join(warnings)
 
     if callback.message:
-        await callback.message.edit_text(result_text, parse_mode="HTML") # type: ignore
+        await callback.message.edit_text(result_text, parse_mode="HTML")  # type: ignore
     await callback.answer("Збережено!")
-
 
 
 async def _render_draft_card(
@@ -308,7 +312,9 @@ async def _render_draft_card(
         cat_name = f"{cat.icon} {cat.name}" if cat else "Без категорії"
         sign = "➖" if op.type == "expense" else "➕"
         amount = Decimal(str(op.amount)).quantize(Decimal("0.01"))
-        lines.append(f"{sign} <b>{op.item_name}</b> — <b>{amount:.2f} {account.currency}</b>")
+        lines.append(
+            f"{sign} <b>{op.item_name}</b> — <b>{amount:.2f} {account.currency}</b>"
+        )
         lines.append(f"   Категорія: {cat_name}")
 
         if op.type == "expense":
@@ -317,6 +323,7 @@ async def _render_draft_card(
                 rem = status.remaining - amount
                 lines.append(f"   🎯 Залишок ліміту після операції: {rem:,.2f} UAH")
     return "\n".join(lines)
+
 
 async def _get_all_categories(session: AsyncSession) -> list[Category]:
     result = await session.execute(select(Category))

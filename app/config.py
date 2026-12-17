@@ -25,6 +25,9 @@ class Settings(BaseSettings):
     google_drive_folder_id: str = ""
     backup_encryption_password: str = ""
 
+    secret_key: str
+    web_invite_code: str
+
     @field_validator("allowed_telegram_ids", mode="before")
     @classmethod
     def parse_allowed_ids(cls, value: Any) -> list[int]:

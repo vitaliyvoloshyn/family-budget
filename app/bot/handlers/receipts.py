@@ -1,4 +1,3 @@
-import asyncio
 import io
 import uuid
 from collections import defaultdict
@@ -20,7 +19,6 @@ from app.bot.keyboards.inline import (
     get_receipt_items_keyboard,
     get_receipt_preview_keyboard,
 )
-from app.db.base import AsyncSessionLocal
 from app.db.models import (
     Account,
     AccountType,
@@ -32,11 +30,6 @@ from app.db.models import (
 from app.services.account_service import AccountService
 from app.services.budget_service import BudgetService
 from app.services.gemini_service import GeminiService
-from app.services.receipt_parser import (
-    ReceiptNotReadyError,
-    ReceiptParseError,
-    ReceiptParser,
-)
 from app.services.transaction_service import (
     TransactionCreateInput,
     TransactionItemInput,
@@ -44,7 +37,6 @@ from app.services.transaction_service import (
 )
 
 router = Router(name="receipts")
-receipt_parser = ReceiptParser()
 gemini_service = GeminiService()
 
 
@@ -79,17 +71,17 @@ async def handle_receipt_photo(
     if not message.photo:
         return
 
-    wait_msg = await message.answer("🔍 Шукаю QR-код на фото...")
+    wait_msg = await message.answer("🤖 Розпізнаю чек на фото...")
     buffer = io.BytesIO()
     await bot.download(message.photo[-1], destination=buffer)
 
-    try:
-        receipt_url = receipt_parser.extract_url_from_image_bytes(buffer.getvalue())
-    except ReceiptParseError as exc:
-        await wait_msg.edit_text(f"⚠️ {exc}")
-        return
-
-    await _start_receipt_pipeline(wait_msg, bot, session, db_user, receipt_url)
+    await _process_receipt_media(
+        status_msg=wait_msg,
+        session=session,
+        db_user=db_user,
+        file_bytes=buffer.getvalue(),
+        mime_type="image/jpeg",
+    )
 
 
 @router.message(F.document)
@@ -111,147 +103,92 @@ async def handle_receipt_document(
     if not is_pdf and not is_image:
         return
 
-    wait_msg = await message.answer("🔍 Шукаю QR-код у файлі...")
+    resolved_mime = "application/pdf" if is_pdf else (mime or "image/jpeg")
+    wait_msg = await message.answer("🤖 Розпізнаю чек у документі...")
     buffer = io.BytesIO()
     await bot.download(doc, destination=buffer)
-    raw_bytes = buffer.getvalue()
 
-    try:
-        if is_pdf:
-            receipt_url = receipt_parser.extract_url_from_pdf_bytes(raw_bytes)
-        else:
-            receipt_url = receipt_parser.extract_url_from_image_bytes(raw_bytes)
-    except ReceiptParseError as exc:
-        await wait_msg.edit_text(f"⚠️ {exc}")
-        return
-
-    await _start_receipt_pipeline(wait_msg, bot, session, db_user, receipt_url)
+    await _process_receipt_media(
+        status_msg=wait_msg,
+        session=session,
+        db_user=db_user,
+        file_bytes=buffer.getvalue(),
+        mime_type=resolved_mime,
+    )
 
 
-async def _start_receipt_pipeline(
+async def _process_receipt_media(
     status_msg: Message,
-    bot: Bot,
     session: AsyncSession,
     db_user: User,
-    receipt_url: str,
+    file_bytes: bytes,
+    mime_type: str,
 ) -> None:
-    dup_stmt = select(Transaction.id).where(Transaction.receipt_url == receipt_url)
-    dup_res = await session.execute(dup_stmt)
-    if dup_res.scalar_one_or_none() is not None:
-        await status_msg.edit_text("⛔ Цей фіскальний чек уже був доданий раніше.")
-        return
-
-    await status_msg.edit_text("🌐 Завантажую дані чека з сервера ДПС...")
-    try:
-        parsed_receipt = await receipt_parser.fetch_and_parse(receipt_url)
-    except ReceiptNotReadyError:
-        await status_msg.edit_text(
-            "⏳ Чек ще не з'явився на сервері ДПС. "
-            "Автоматично повторю перевірку через 3 хвилини..."
-        )
-        asyncio.create_task(
-            _retry_fetch_receipt(
-                bot=bot,
-                chat_id=status_msg.chat.id,
-                message_id=status_msg.message_id,
-                user_id=db_user.id,
-                receipt_url=receipt_url,
-            )
-        )
-        return
-    except ReceiptParseError as exc:
-        await status_msg.edit_text(f"⚠️ {exc}")
-        return
-
-    await _finalize_receipt_draft(status_msg, session, db_user.id, parsed_receipt)
-
-
-async def _retry_fetch_receipt(
-    bot: Bot,
-    chat_id: int,
-    message_id: int,
-    user_id: int,
-    receipt_url: str,
-    attempts: int = 3,
-    delay_seconds: int = 180,
-) -> None:
-    for attempt in range(1, attempts + 1):
-        await asyncio.sleep(delay_seconds)
-        try:
-            parsed_receipt = await receipt_parser.fetch_and_parse(receipt_url)
-        except ReceiptNotReadyError:
-            if attempt == attempts:
-                await bot.edit_message_text(
-                    chat_id=chat_id,
-                    message_id=message_id,
-                    text="⚠️ Сервер ДПС так і не віддав чек. Спробуйте надіслати його пізніше.",
-                )
-            continue
-        except ReceiptParseError as exc:
-            await bot.edit_message_text(
-                chat_id=chat_id,
-                message_id=message_id,
-                text=f"⚠️ Помилка обробки чека: {exc}",
-            )
-            return
-
-        async with AsyncSessionLocal() as session:
-            msg = await bot.edit_message_text(
-                chat_id=chat_id,
-                message_id=message_id,
-                text="🤖 Чек отримано! Розпізнаю товари через ШІ...",
-            )
-            if isinstance(msg, Message):
-                await _finalize_receipt_draft(msg, session, user_id, parsed_receipt)
-        return
-
-async def _finalize_receipt_draft(
-    status_msg: Message,
-    session: AsyncSession,
-    user_id: int,
-    parsed_receipt,
-) -> None:
-    await status_msg.edit_text("🤖 Розшифровую товари та розподіляю по категоріях...")
     categories_res = await session.execute(select(Category))
     categories = list(categories_res.scalars().all())
 
-    categorized = await gemini_service.categorize_receipt_items(
-        merchant=parsed_receipt.merchant,
-        raw_items=parsed_receipt.items,
-        categories=categories,
-    )
+    try:
+        vision_result = await gemini_service.parse_receipt_media(
+            file_bytes=file_bytes,
+            mime_type=mime_type,
+            categories=categories,
+        )
+    except Exception as exc:  # noqa: BLE001
+        await status_msg.edit_text(f"⚠️ Помилка розпізнавання чека: {exc}")
+        return
+
+    if not vision_result.is_receipt or not vision_result.items:
+        await status_msg.edit_text(
+            "⚠️ Не вдалося розпізнати чек. Переконайтеся, що на фото чітко видно назву магазину, товари та суми."
+        )
+        return
+
+    receipt_key = f"vision:{vision_result.fiscal_id}"
+    dup_stmt = select(Transaction.id).where(Transaction.receipt_url == receipt_key)
+    dup_res = await session.execute(dup_stmt)
+    if dup_res.scalar_one_or_none() is not None:
+        await status_msg.edit_text("⛔ Цей чек уже був доданий раніше.")
+        return
 
     acc_service = AccountService(session)
     accounts = await acc_service.get_visible_accounts(
-        user_id=user_id,
+        user_id=db_user.id,
         account_types=[AccountType.CARD, AccountType.CASH],
     )
     if not accounts:
-        await status_msg.edit_text("⚠️ Спочатку створіть хоча б один рахунок (картку або готівку).")
+        await status_msg.edit_text(
+            "⚠️ Спочатку створіть хоча б один рахунок (картку або готівку)."
+        )
         return
 
     default_account = next((a for a in accounts if a.currency == "UAH"), accounts[0])
     draft_items = [
         ReceiptItemDraft(
-            name=cat_item.clean_name,
-            quantity=parsed_receipt.items[cat_item.index].quantity,
-            price=parsed_receipt.items[cat_item.index].price,
-            category_id=cat_item.category_id,
+            name=item.clean_name,
+            quantity=Decimal(str(item.quantity)),
+            price=Decimal(str(item.price)).quantize(Decimal("0.01")),
+            category_id=item.category_id,
         )
-        for cat_item in categorized
+        for item in vision_result.items
     ]
+
+    items_sum = sum((i.price for i in draft_items), Decimal("0.00"))
+    parsed_total = Decimal(str(vision_result.total_amount)).quantize(Decimal("0.01"))
+    total_amount = parsed_total if parsed_total > Decimal("0.00") else items_sum
 
     draft_id = uuid.uuid4().hex[:10]
     RECEIPT_DRAFTS[draft_id] = ReceiptDraft(
-        user_id=user_id,
+        user_id=db_user.id,
         account_id=default_account.id,
-        receipt_url=parsed_receipt.receipt_url,
-        merchant=parsed_receipt.merchant,
-        total_amount=parsed_receipt.total_amount,
+        receipt_url=receipt_key,
+        merchant=vision_result.merchant or "Магазин",
+        total_amount=total_amount,
         items=draft_items,
     )
 
-    text = _render_receipt_summary(RECEIPT_DRAFTS[draft_id], default_account, categories)
+    text = _render_receipt_summary(
+        RECEIPT_DRAFTS[draft_id], default_account, categories
+    )
     await status_msg.edit_text(
         text,
         reply_markup=get_receipt_preview_keyboard(draft_id),
@@ -275,7 +212,7 @@ async def handle_receipt_action(
     if action == "cancel":
         RECEIPT_DRAFTS.pop(callback_data.draft_id, None)
         if callback.message:
-            await callback.message.edit_text("❌ Чек видалено.") # type: ignore
+            await callback.message.edit_text("❌ Чек видалено.")  # type: ignore
         await callback.answer()
         return
 
@@ -286,8 +223,10 @@ async def handle_receipt_action(
             account_types=[AccountType.CARD, AccountType.CASH],
         )
         if callback.message:
-            await callback.message.edit_reply_markup( # type: ignore
-                reply_markup=get_receipt_account_keyboard(callback_data.draft_id, accounts)
+            await callback.message.edit_reply_markup(  # type: ignore
+                reply_markup=get_receipt_account_keyboard(
+                    callback_data.draft_id, accounts
+                )
             )
         await callback.answer()
         return
@@ -298,7 +237,7 @@ async def handle_receipt_action(
             for idx, item in enumerate(draft.items)
         ]
         if callback.message:
-            await callback.message.edit_text( # type: ignore
+            await callback.message.edit_text(  # type: ignore
                 "📋 <b>Оберіть товар, щоб змінити його категорію:</b>",
                 reply_markup=get_receipt_items_keyboard(callback_data.draft_id, labels),
                 parse_mode="HTML",
@@ -349,7 +288,7 @@ async def handle_receipt_item_edit(
     categories = list(cat_res.scalars().all())
 
     if callback.message:
-        await callback.message.edit_text( # type: ignore
+        await callback.message.edit_text(  # type: ignore
             f"Товар: <b>{item.name}</b> ({item.price:.2f} UAH)\nОберіть нову категорію:",
             reply_markup=get_receipt_category_keyboard(
                 callback_data.draft_id, callback_data.item_index, categories
@@ -388,7 +327,7 @@ async def _refresh_receipt_preview(
     categories = list(cat_res.scalars().all())
 
     if callback.message and account:
-        await callback.message.edit_text( # type: ignore
+        await callback.message.edit_text(  # type: ignore
             _render_receipt_summary(draft, account, categories),
             reply_markup=get_receipt_preview_keyboard(draft_id),
             parse_mode="HTML",
@@ -431,9 +370,13 @@ async def _commit_receipt(
     for cat_id in {item.category_id for item in draft.items}:
         status = await budget_service.get_category_status(cat_id)
         if status and status.percent_used >= Decimal("100.0"):
-            warnings.append(f"🚨 Ліміт «{status.category_name}» вичерпано ({status.percent_used}%)!")
+            warnings.append(
+                f"🚨 Ліміт «{status.category_name}» вичерпано ({status.percent_used}%)!"
+            )
         elif status and status.percent_used >= Decimal("80.0"):
-            warnings.append(f"⚠️ Використано {status.percent_used}% бюджету «{status.category_name}».")
+            warnings.append(
+                f"⚠️ Використано {status.percent_used}% бюджету «{status.category_name}»."
+            )
 
     await session.commit()
     RECEIPT_DRAFTS.pop(draft_id, None)
@@ -447,7 +390,7 @@ async def _commit_receipt(
         msg_text += "\n\n" + "\n".join(warnings)
 
     if callback.message:
-        await callback.message.edit_text(msg_text, parse_mode="HTML") # type: ignore
+        await callback.message.edit_text(msg_text, parse_mode="HTML")  # type: ignore
     await callback.answer("Чек збережено!")
 
 

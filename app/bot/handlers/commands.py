@@ -51,11 +51,13 @@ async def handle_quick_expense_hint(message: Message) -> None:
 @router.message(F.text == BTN_SCAN_QR)
 async def handle_scan_qr_hint(message: Message) -> None:
     await message.answer(
-        "📷 <b>Сканування QR-чеків</b>\n\n"
-        "Модуль парсингу чеків ДПС буде підключено на наступному етапі (Етап 4). "
-        "Ви зможете надсилати сюди фото або PDF фіскальних чеків.",
+        "📷 <b>Сканування чеків</b>\n\n"
+        "Просто надішліть у цей чат <b>фото</b>, <b>скріншот</b> або <b>PDF-файл</b> чека чи квитанції — "
+        "бот автоматично розпізнає всі позиції та розподілить їх за категоріями.",
         parse_mode="HTML",
     )
+
+
 
 
 @router.message(F.text == BTN_MONTHLY_REPORT)

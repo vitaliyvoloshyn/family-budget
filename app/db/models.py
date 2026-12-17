@@ -56,7 +56,9 @@ class User(Base):
     __tablename__ = "users"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    telegram_id: Mapped[int] = mapped_column(BigInteger, unique=True, index=True, nullable=False)
+    telegram_id: Mapped[int | None] = mapped_column(BigInteger, unique=True, index=True, nullable=True)
+    email: Mapped[str | None] = mapped_column(String(255), unique=True, index=True, nullable=True)
+    password_hash: Mapped[str | None] = mapped_column(String(255), nullable=True)
     name: Mapped[str] = mapped_column(String(100), nullable=False)
     role: Mapped[UserRole] = mapped_column(
         SqlEnum(UserRole, native_enum=False, length=20),
@@ -68,6 +70,7 @@ class User(Base):
     transactions: Mapped[list["Transaction"]] = relationship(back_populates="user")
 
 
+
 class Account(Base):
     __tablename__ = "accounts"
 
@@ -77,6 +80,7 @@ class Account(Base):
         SqlEnum(AccountType, native_enum=False, length=20),
         nullable=False,
     )
+    due_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     currency: Mapped[str] = mapped_column(String(10), default="UAH", nullable=False)
     balance: Mapped[Decimal] = mapped_column(Numeric(14, 2), default=Decimal("0.00"), nullable=False)
     owner_id: Mapped[int | None] = mapped_column(
@@ -283,3 +287,29 @@ class NetWorthSnapshot(Base):
     assets_uah: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False)
     debts_net_uah: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False)
     total_net_worth_uah: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False)
+
+class Goal(Base):
+    __tablename__ = "goals"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    target_amount: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False)
+    current_amount: Mapped[Decimal] = mapped_column(
+        Numeric(14, 2), default=Decimal("0.00"), nullable=False
+    )
+    currency: Mapped[str] = mapped_column(String(10), default="UAH", nullable=False)
+    deadline: Mapped[date | None] = mapped_column(Date, nullable=True)
+
+
+class RecurringPayment(Base):
+    __tablename__ = "recurring_payments"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    amount: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False)
+    account_id: Mapped[int] = mapped_column(ForeignKey("accounts.id"), nullable=False)
+    category_id: Mapped[int | None] = mapped_column(
+        ForeignKey("categories.id"), nullable=True
+    )
+    next_payment_date: Mapped[date] = mapped_column(Date, nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)

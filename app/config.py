@@ -13,6 +13,9 @@ class Settings(BaseSettings):
     admin_id: int
     allowed_telegram_ids: Annotated[list[int], NoDecode]
 
+    # Час автовидалення повідомлень у приватному чаті бота (у секундах)
+    bot_auto_delete_seconds: int = 120
+
     webapp_url: str = "http://localhost:8000"
     host: str = "0.0.0.0"
     port: int = 8000
@@ -21,7 +24,7 @@ class Settings(BaseSettings):
 
     gemini_api_key: str
 
-    google_credentials_path: str = str(BASE_DIR / "google_credentials.json")
+    google_credentials_path: str
     google_drive_folder_id: str = ""
     backup_encryption_password: str = ""
 
@@ -49,4 +52,4 @@ class Settings(BaseSettings):
     )
 
 
-settings = Settings() # type: ignore
+settings = Settings()  # type: ignore

@@ -12,6 +12,10 @@ from fastapi.staticfiles import StaticFiles
 
 from app.bot.handlers import free_input, receipts
 from app.bot.middlewares.auth import DatabaseAuthMiddleware
+from app.bot.middlewares.auto_delete import (
+    IncomingAutoDeleteMiddleware,
+    OutgoingAutoDeleteMiddleware,
+)
 from app.config import settings
 from app.db.base import AsyncSessionLocal
 from app.db.seed import run_seed
@@ -44,7 +48,11 @@ async def init_currencies_background() -> None:
 
 def create_bot_and_dispatcher() -> tuple[Bot, Dispatcher]:
     bot = Bot(token=settings.bot_token)
+    bot.session.middleware(OutgoingAutoDeleteMiddleware())
+
     dp = Dispatcher()
+
+    dp.message.middleware(IncomingAutoDeleteMiddleware())
 
     auth_middleware = DatabaseAuthMiddleware()
     dp.message.middleware(auth_middleware)

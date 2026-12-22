@@ -15,6 +15,7 @@ from app.bot.keyboards.inline import (
     get_account_selection_keyboard,
     get_draft_confirmation_keyboard,
 )
+from app.bot.utils.auto_delete import schedule_dict_cleanup
 from app.db.models import (
     Account,
     AccountType,
@@ -169,6 +170,7 @@ async def _process_parsed_operations(
         account_id=default_account.id,
         operations=operations,
     )
+    schedule_dict_cleanup(DRAFTS, draft_id)
 
     text = _render_draft_card(
         draft=DRAFTS[draft_id],

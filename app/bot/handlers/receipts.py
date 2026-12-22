@@ -19,6 +19,7 @@ from app.bot.keyboards.inline import (
     get_receipt_items_keyboard,
     get_receipt_preview_keyboard,
 )
+from app.bot.utils.auto_delete import schedule_dict_cleanup
 from app.db.models import (
     Account,
     AccountType,
@@ -201,6 +202,7 @@ async def _process_receipt_media(
         total_amount=total_amount,
         items=draft_items,
     )
+    schedule_dict_cleanup(RECEIPT_DRAFTS, draft_id)
 
     text = _render_receipt_summary(
         RECEIPT_DRAFTS[draft_id], default_account, categories

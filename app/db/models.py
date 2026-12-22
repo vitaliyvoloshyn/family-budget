@@ -7,7 +7,6 @@ from sqlalchemy import (
     Boolean,
     Date,
     DateTime,
-    Enum as SqlEnum,
     ForeignKey,
     Integer,
     Numeric,
@@ -16,6 +15,7 @@ from sqlalchemy import (
     UniqueConstraint,
     func,
 )
+from sqlalchemy import Enum as SqlEnum
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base
@@ -52,12 +52,21 @@ class DebtStatus(StrEnum):
     CLOSED = "closed"
 
 
+class TransactionSource(StrEnum):
+    WEB = "web"
+    BOT = "bot"
+
+
 class User(Base):
     __tablename__ = "users"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    telegram_id: Mapped[int | None] = mapped_column(BigInteger, unique=True, index=True, nullable=True)
-    email: Mapped[str | None] = mapped_column(String(255), unique=True, index=True, nullable=True)
+    telegram_id: Mapped[int | None] = mapped_column(
+        BigInteger, unique=True, index=True, nullable=True
+    )
+    email: Mapped[str | None] = mapped_column(
+        String(255), unique=True, index=True, nullable=True
+    )
     password_hash: Mapped[str | None] = mapped_column(String(255), nullable=True)
     name: Mapped[str] = mapped_column(String(100), nullable=False)
     role: Mapped[UserRole] = mapped_column(
@@ -65,10 +74,15 @@ class User(Base):
         default=UserRole.MEMBER,
         nullable=False,
     )
+    is_bot_blocked: Mapped[bool] = mapped_column(
+        Boolean,
+        default=False,
+        server_default="0",
+        nullable=False,
+    )
 
-    accounts: Mapped[list["Account"]] = relationship(back_populates="owner")
-    transactions: Mapped[list["Transaction"]] = relationship(back_populates="user")
-
+    accounts: Mapped[list[Account]] = relationship(back_populates="owner")
+    transactions: Mapped[list[Transaction]] = relationship(back_populates="user")
 
 
 class Account(Base):
@@ -82,7 +96,9 @@ class Account(Base):
     )
     due_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     currency: Mapped[str] = mapped_column(String(10), default="UAH", nullable=False)
-    balance: Mapped[Decimal] = mapped_column(Numeric(14, 2), default=Decimal("0.00"), nullable=False)
+    balance: Mapped[Decimal] = mapped_column(
+        Numeric(14, 2), default=Decimal("0.00"), nullable=False
+    )
     owner_id: Mapped[int | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL"),
         nullable=True,
@@ -90,13 +106,13 @@ class Account(Base):
     is_private: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     is_archived: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
 
-    owner: Mapped["User | None"] = relationship(back_populates="accounts")
-    debt_detail: Mapped["DebtDetail | None"] = relationship(
+    owner: Mapped[User | None] = relationship(back_populates="accounts")
+    debt_detail: Mapped[DebtDetail | None] = relationship(
         back_populates="account",
         uselist=False,
         cascade="all, delete-orphan",
     )
-    linked_projects: Mapped[list["Project"]] = relationship(back_populates="linked_asset")
+    linked_projects: Mapped[list[Project]] = relationship(back_populates="linked_asset")
 
 
 class Category(Base):
@@ -114,11 +130,11 @@ class Category(Base):
     )
     icon: Mapped[str] = mapped_column(String(20), default="📁", nullable=False)
 
-    parent: Mapped["Category | None"] = relationship(
+    parent: Mapped[Category | None] = relationship(
         remote_side=[id],
         back_populates="subcategories",
     )
-    subcategories: Mapped[list["Category"]] = relationship(
+    subcategories: Mapped[list[Category]] = relationship(
         back_populates="parent",
         cascade="all, delete-orphan",
     )
@@ -135,7 +151,9 @@ class Budget(Base):
         ForeignKey("categories.id", ondelete="CASCADE"),
         nullable=False,
     )
-    period: Mapped[str] = mapped_column(String(7), index=True, nullable=False)  # YYYY-MM
+    period: Mapped[str] = mapped_column(
+        String(7), index=True, nullable=False
+    )  # YYYY-MM
     planned_amount: Mapped[Decimal] = mapped_column(
         Numeric(14, 2),
         default=Decimal("0.00"),
@@ -143,7 +161,7 @@ class Budget(Base):
     )
     rollover: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
 
-    category: Mapped["Category"] = relationship()
+    category: Mapped[Category] = relationship()
 
 
 class Project(Base):
@@ -157,7 +175,9 @@ class Project(Base):
     )
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
 
-    linked_asset: Mapped["Account | None"] = relationship(back_populates="linked_projects")
+    linked_asset: Mapped[Account | None] = relationship(
+        back_populates="linked_projects"
+    )
 
 
 class Transaction(Base):
@@ -189,12 +209,27 @@ class Transaction(Base):
         index=True,
         nullable=False,
     )
+    source: Mapped[TransactionSource] = mapped_column(
+        SqlEnum(
+            TransactionSource,
+            native_enum=False,
+            length=10,
+            values_callable=lambda obj: [e.value for e in obj],
+        ),
+        default=TransactionSource.WEB,
+        server_default="web",
+        nullable=False,
+    )
     amount_from: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False)
     amount_to: Mapped[Decimal | None] = mapped_column(Numeric(14, 2), nullable=True)
-    base_currency_amount: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False)
+    base_currency_amount: Mapped[Decimal] = mapped_column(
+        Numeric(14, 2), nullable=False
+    )
     merchant: Mapped[str | None] = mapped_column(String(200), nullable=True)
     comment: Mapped[str | None] = mapped_column(Text, nullable=True)
-    receipt_url: Mapped[str | None] = mapped_column(String(500), unique=True, nullable=True)
+    receipt_url: Mapped[str | None] = mapped_column(
+        String(500), unique=True, nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime,
         default=func.now(),
@@ -202,11 +237,11 @@ class Transaction(Base):
         nullable=False,
     )
 
-    account: Mapped["Account"] = relationship(foreign_keys=[account_id])
-    to_account: Mapped["Account | None"] = relationship(foreign_keys=[to_account_id])
-    user: Mapped["User"] = relationship(back_populates="transactions")
-    project: Mapped["Project | None"] = relationship()
-    items: Mapped[list["TransactionItem"]] = relationship(
+    account: Mapped[Account] = relationship(foreign_keys=[account_id])
+    to_account: Mapped[Account | None] = relationship(foreign_keys=[to_account_id])
+    user: Mapped[User] = relationship(back_populates="transactions")
+    project: Mapped[Project | None] = relationship()
+    items: Mapped[list[TransactionItem]] = relationship(
         back_populates="transaction",
         cascade="all, delete-orphan",
     )
@@ -239,9 +274,9 @@ class TransactionItem(Base):
     )
     price: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False)
 
-    transaction: Mapped["Transaction"] = relationship(back_populates="items")
-    category: Mapped["Category"] = relationship()
-    project: Mapped["Project | None"] = relationship()
+    transaction: Mapped[Transaction] = relationship(back_populates="items")
+    category: Mapped[Category] = relationship()
+    project: Mapped[Project | None] = relationship()
 
 
 class DebtDetail(Base):
@@ -259,7 +294,7 @@ class DebtDetail(Base):
         nullable=False,
     )
 
-    account: Mapped["Account"] = relationship(back_populates="debt_detail")
+    account: Mapped[Account] = relationship(back_populates="debt_detail")
 
 
 class ExchangeRate(Base):
@@ -281,12 +316,15 @@ class NetWorthSnapshot(Base):
     __tablename__ = "net_worth_snapshots"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    snapshot_date: Mapped[date] = mapped_column(Date, unique=True, index=True, nullable=False)
+    snapshot_date: Mapped[date] = mapped_column(
+        Date, unique=True, index=True, nullable=False
+    )
     liquid_cash_uah: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False)
     savings_uah: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False)
     assets_uah: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False)
     debts_net_uah: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False)
     total_net_worth_uah: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False)
+
 
 class Goal(Base):
     __tablename__ = "goals"
@@ -313,3 +351,18 @@ class RecurringPayment(Base):
     )
     next_payment_date: Mapped[date] = mapped_column(Date, nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+
+
+class ExchangeRateHistory(Base):
+    __tablename__ = "exchange_rate_history"
+    __table_args__ = (
+        UniqueConstraint(
+            "currency_code", "rate_date", name="uq_rate_history_code_date"
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    currency_code: Mapped[str] = mapped_column(String(10), index=True, nullable=False)
+    rate_date: Mapped[date] = mapped_column(Date, index=True, nullable=False)
+    rate_to_uah: Mapped[Decimal] = mapped_column(Numeric(14, 4), nullable=False)
+    source: Mapped[str] = mapped_column(String(50), nullable=False)

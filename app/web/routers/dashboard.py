@@ -1,9 +1,11 @@
 import calendar
+import json
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Annotated
+from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -27,6 +29,7 @@ from app.db.models import (
 )
 from app.services.analytics_service import AnalyticsService
 from app.services.currency_service import CurrencyService
+from app.services.qif_import_service import QifImportService
 from app.services.transaction_service import (
     TransactionCreateInput,
     TransactionItemInput,
@@ -129,6 +132,14 @@ class ProjectPayload(BaseModel):
     is_active: bool = True
 
 
+class DebtRepayPayload(BaseModel):
+    account_id: int  # грошовий рахунок (картка / готівка)
+    amount: Decimal = Field(..., gt=0)  # сума погашення у валюті боргу
+    account_amount: Decimal | None = None  # якщо валюти боргу і рахунку різні
+    comment: str | None = None
+    created_at: datetime | None = None
+
+
 async def _build_daily_expenses(
     session: AsyncSession,
     year: int,
@@ -187,7 +198,7 @@ async def get_overview(
     snap_stmt = (
         select(NetWorthSnapshot)
         .order_by(NetWorthSnapshot.snapshot_date.asc())
-        .limit(60)
+        .limit(365)
     )
     snapshots = list((await session.execute(snap_stmt)).scalars().all())
     goals = list((await session.execute(select(Goal))).scalars().all())
@@ -361,7 +372,8 @@ async def create_manual_transaction(
                 created_at=payload.created_at,
             )
             tx = await tx_service.create_transaction(tx_data)
-
+        analytics = AnalyticsService(session)
+        await analytics.create_net_worth_snapshot()
         await session.commit()
         return {"status": "ok", "transaction_id": tx.id}
     except Exception as exc:
@@ -412,6 +424,8 @@ async def create_debt(
                 )
         else:
             debt_acc.balance = signed_amount
+        analytics = AnalyticsService(session)
+        await analytics.create_net_worth_snapshot()
 
         await session.commit()
         return {"status": "ok", "debt_account_id": debt_acc.id}
@@ -457,6 +471,9 @@ async def create_account(
         is_archived=False,
     )
     session.add(account)
+    analytics = AnalyticsService(session)
+    await analytics.create_net_worth_snapshot()
+
     await session.commit()
     return {"status": "ok", "id": account.id}
 
@@ -499,6 +516,9 @@ async def update_account(
         )
         session.add(adj_tx)
         account.balance = payload.balance
+
+    analytics = AnalyticsService(session)
+    await analytics.create_net_worth_snapshot()
 
     await session.commit()
     return {"status": "ok"}
@@ -629,7 +649,7 @@ async def delete_category(
 async def get_account_transactions(
     account_id: int,
     current_user: Annotated[User, Depends(get_current_web_user)],
-    limit: int = Query(default=100, ge=1, le=500),
+    limit: int = Query(default=100, ge=1, le=3000),
     session: AsyncSession = Depends(get_db_session),  # noqa: B008
 ) -> dict:
     account = await session.get(Account, account_id)
@@ -671,12 +691,6 @@ async def get_account_transactions(
             if is_incoming_transfer
             else float(tx.amount_from)
         )
-        raw_source = getattr(tx, "source", None)
-        source_val = (
-            raw_source.value  # type: ignore
-            if hasattr(raw_source, "value")
-            else (str(raw_source) if raw_source else "web")
-        )
 
         if is_split:
             cat_name = f"Груповий чек ({len(tx_items_list)} поз.)"
@@ -715,7 +729,7 @@ async def get_account_transactions(
                 "merchant": tx.merchant or "",
                 "comment": tx.comment or "",
                 "user_name": tx.user.name if tx.user else "Сім'я",
-                "source": source_val,
+                "source": tx.source.value,
                 "created_at": tx.created_at.isoformat(),
                 "project_id": tx.project_id,
             }
@@ -812,7 +826,8 @@ async def update_manual_transaction(
             tx.items[0].item_name = (
                 payload.comment or payload.merchant or tx.items[0].item_name
             )
-
+    analytics = AnalyticsService(session)
+    await analytics.create_net_worth_snapshot()
     await session.commit()
     return {"status": "ok"}
 
@@ -844,6 +859,8 @@ async def delete_manual_transaction(
                     to_acc.balance -= tx.amount_to or tx.amount_from
 
     await session.delete(tx)
+    analytics = AnalyticsService(session)
+    await analytics.create_net_worth_snapshot()
     await session.commit()
     return {"status": "deleted"}
 
@@ -913,10 +930,12 @@ async def adjust_account_balance(
         base_currency_amount=base_uah,
         comment=payload.comment
         or f"Коригування балансу ({account.balance} -> {payload.new_balance})",
-        created_at=datetime.now(),
+        created_at=datetime.now(ZoneInfo("Europe/Kyiv")).replace(tzinfo=None),
     )
     account.balance = payload.new_balance
     session.add(tx)
+    analytics = AnalyticsService(session)
+    await analytics.create_net_worth_snapshot()
     await session.commit()
     return {"status": "ok", "transaction_id": tx.id}
 
@@ -969,6 +988,8 @@ async def move_transaction_account(
         tx.base_currency_amount = await currency_service.convert_to_uah(
             abs(tx.amount_from), new_acc.currency
         )
+    analytics = AnalyticsService(session)
+    await analytics.create_net_worth_snapshot()
 
     await session.commit()
     return {"status": "ok"}
@@ -1058,3 +1079,166 @@ async def delete_project(
     await session.delete(project)
     await session.commit()
     return {"status": "deleted", "message": "Проєкт видалено."}
+
+
+@router.post("/debts/{debt_account_id}/repay")
+async def repay_debt(
+    debt_account_id: int,
+    payload: DebtRepayPayload,
+    current_user: Annotated[User, Depends(get_current_web_user)],
+    session: AsyncSession = Depends(get_db_session),  # noqa: B008
+) -> dict:
+    debt_acc = await session.get(Account, debt_account_id)
+    if not debt_acc or debt_acc.type != AccountType.DEBT or debt_acc.is_archived:
+        raise HTTPException(status_code=404, detail="Активний борг не знайдено.")
+
+    money_acc = await session.get(Account, payload.account_id)
+    if not money_acc or money_acc.is_archived:
+        raise HTTPException(status_code=404, detail="Грошовий рахунок не знайдено.")
+    if money_acc.is_private and money_acc.owner_id != current_user.id:
+        raise HTTPException(
+            status_code=403, detail="Немає доступу до приватного рахунку."
+        )
+
+    remaining = abs(debt_acc.balance)
+    if remaining == Decimal("0.00"):
+        debt_acc.is_archived = True
+        await session.commit()
+        return {
+            "status": "archived",
+            "message": "Борг уже закрито та перенесено в архів.",
+        }
+
+    if payload.amount > remaining:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Сума погашення ({payload.amount}) перевищує залишок боргу ({remaining} {debt_acc.currency}).",
+        )
+
+    is_receivable = debt_acc.balance > Decimal("0.00")
+    target_money_amount = (
+        payload.account_amount
+        if (
+            money_acc.currency != debt_acc.currency
+            and payload.account_amount is not None
+        )
+        else payload.amount
+    )
+
+    try:
+        transfer_service = TransferService(session)
+        if is_receivable:
+            # Нам повертають борг: переказ З боргу НА грошовий рахунок
+            await transfer_service.create_transfer(
+                from_account_id=debt_acc.id,
+                to_account_id=money_acc.id,
+                user_id=current_user.id,
+                amount_from=payload.amount,
+                amount_to=target_money_amount,
+                comment=payload.comment or f"Повернення боргу ({debt_acc.name})",
+                created_at=payload.created_at,
+            )
+        else:
+            # Ми віддаємо борг: переказ З грошового рахунку НА борг
+            await transfer_service.create_transfer(
+                from_account_id=money_acc.id,
+                to_account_id=debt_acc.id,
+                user_id=current_user.id,
+                amount_from=target_money_amount,
+                amount_to=payload.amount,
+                comment=payload.comment or f"Погашення боргу ({debt_acc.name})",
+                created_at=payload.created_at,
+            )
+
+        await session.refresh(debt_acc)
+        archived = False
+        if debt_acc.balance == Decimal("0.00"):
+            debt_acc.is_archived = True
+            archived = True
+        analytics = AnalyticsService(session)
+        await analytics.create_net_worth_snapshot()
+        await session.commit()
+        return {
+            "status": "ok",
+            "archived": archived,
+            "remaining_balance": float(debt_acc.balance),
+            "message": (
+                "Борг повністю погашено та автоматично перенесено в архів!"
+                if archived
+                else f"Внесено платіж. Залишок боргу: {abs(debt_acc.balance)} {debt_acc.currency}."
+            ),
+        }
+    except Exception as exc:
+        await session.rollback()
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/import/qif/preview")
+async def preview_qif_import(
+    _current_user: Annotated[User, Depends(get_current_web_user)],
+    file: UploadFile = File(...),  # noqa: B008
+    session: AsyncSession = Depends(get_db_session),  # noqa: B008
+) -> dict:
+    raw_bytes = await file.read()
+    if not raw_bytes:
+        raise HTTPException(status_code=400, detail="Файл порожній.")
+
+    service = QifImportService(session)
+    content = service.decode_bytes(raw_bytes)
+    try:
+        return await service.build_preview(content)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/import/qif/commit")
+async def commit_qif_import(
+    current_user: Annotated[User, Depends(get_current_web_user)],
+    file: UploadFile = File(...),  # noqa: B008
+    target_account_id: int = Form(...),
+    project_id: str = Form(""),
+    category_map_json: str = Form("{}"),
+    account_map_json: str = Form("{}"),
+    update_account_balance: bool = Form(False),
+    import_adjustments: bool = Form(False),
+    skip_duplicate_transfers: bool = Form(True),
+    session: AsyncSession = Depends(get_db_session),  # noqa: B008
+) -> dict:
+    raw_bytes = await file.read()
+    if not raw_bytes:
+        raise HTTPException(status_code=400, detail="Файл порожній.")
+
+    try:
+        raw_cat_map: dict = json.loads(category_map_json)
+        raw_acc_map: dict = json.loads(account_map_json)
+        category_map = {
+            str(k): (int(v) if v not in (None, "") else None)
+            for k, v in raw_cat_map.items()
+        }
+        account_map = {
+            str(k): (int(v) if v not in (None, "") else None)
+            for k, v in raw_acc_map.items()
+        }
+        parsed_project_id = int(project_id) if project_id.strip() else None
+    except Exception as exc:
+        raise HTTPException(
+            status_code=400, detail="Некоректні параметри мапінгу."
+        ) from exc
+
+    service = QifImportService(session)
+    content = service.decode_bytes(raw_bytes)
+    try:
+        return await service.commit_import(
+            content=content,
+            user_id=current_user.id,
+            target_account_id=target_account_id,
+            project_id=parsed_project_id,
+            category_map=category_map,
+            account_map=account_map,
+            update_account_balance=update_account_balance,
+            import_adjustments=import_adjustments,
+            skip_duplicate_transfers=skip_duplicate_transfers,
+        )
+
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc

@@ -1,8 +1,9 @@
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, time
 from decimal import Decimal
+from zoneinfo import ZoneInfo
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -10,9 +11,21 @@ from app.db.models import (
     Account,
     Transaction,
     TransactionItem,
+    TransactionSource,
     TransactionType,
 )
 from app.services.currency_service import CurrencyService
+
+BOT_DAILY_TX_LIMIT = 10
+KYIV_TZ = ZoneInfo("Europe/Kyiv")
+
+
+class BotDailyLimitExceededError(ValueError):
+    pass
+
+
+def get_local_now() -> datetime:
+    return datetime.now(ZoneInfo("Europe/Kyiv")).replace(tzinfo=None)
 
 
 @dataclass(slots=True)
@@ -38,6 +51,7 @@ class TransactionCreateInput:
     comment: str | None = None
     receipt_url: str | None = None
     created_at: datetime | None = None
+    source: TransactionSource = TransactionSource.WEB
 
 
 class TransactionService:
@@ -47,12 +61,22 @@ class TransactionService:
 
     async def create_transaction(self, data: TransactionCreateInput) -> Transaction:
         if data.tx_type not in (TransactionType.INCOME, TransactionType.EXPENSE):
-            raise ValueError("Use TransferService for transfers and AccountService for adjustments.")
+            raise ValueError(
+                "Use TransferService for transfers and AccountService for adjustments."
+            )
         if data.amount <= Decimal("0.00"):
             raise ValueError("Transaction amount must be positive.")
 
+        if data.source == TransactionSource.BOT:
+            await self.ensure_bot_daily_limit(data.user_id, incoming_count=1)
+
         account = await self._get_account_or_raise(data.account_id)
-        base_amount = await self.currency_service.convert_to_uah(data.amount, account.currency)
+        base_amount = await self.currency_service.convert_to_uah(
+            data.amount, account.currency
+        )
+        created_at = data.created_at
+        if created_at is not None and created_at.tzinfo is not None:
+            created_at = created_at.astimezone(KYIV_TZ).replace(tzinfo=None)
 
         tx = Transaction(
             account_id=account.id,
@@ -60,13 +84,14 @@ class TransactionService:
             user_id=data.user_id,
             project_id=data.project_id,
             type=data.tx_type,
+            source=data.source,
             amount_from=data.amount,
             amount_to=data.amount_to,
             base_currency_amount=base_amount,
             merchant=data.merchant.strip() if data.merchant else None,
             comment=data.comment.strip() if data.comment else None,
             receipt_url=data.receipt_url,
-            created_at=data.created_at or datetime.now(),
+            created_at=created_at or get_local_now(),
         )
 
         self.session.add(tx)
@@ -76,7 +101,9 @@ class TransactionService:
             tx_item = TransactionItem(
                 transaction_id=tx.id,
                 category_id=item.category_id,
-                project_id=item.project_id if item.project_id is not None else data.project_id,
+                project_id=item.project_id
+                if item.project_id is not None
+                else data.project_id,
                 item_name=item.item_name.strip(),
                 quantity=item.quantity,
                 price=item.price,
@@ -87,7 +114,9 @@ class TransactionService:
         await self.session.flush()
         return tx
 
-    async def create_batch(self, items: list[TransactionCreateInput]) -> list[Transaction]:
+    async def create_batch(
+        self, items: list[TransactionCreateInput]
+    ) -> list[Transaction]:
         created: list[Transaction] = []
         for entry in items:
             tx = await self.create_transaction(entry)
@@ -107,7 +136,9 @@ class TransactionService:
     ) -> Transaction:
         tx = await self._get_transaction_or_raise(transaction_id)
         if tx.type not in (TransactionType.INCOME, TransactionType.EXPENSE):
-            raise ValueError("Only income and expense transactions can be updated here.")
+            raise ValueError(
+                "Only income and expense transactions can be updated here."
+            )
 
         old_account = await self._get_account_or_raise(tx.account_id)
         self._revert_balance_delta(old_account, tx.type, tx.amount_from)
@@ -143,7 +174,9 @@ class TransactionService:
                     TransactionItem(
                         transaction_id=tx.id,
                         category_id=item.category_id,
-                        project_id=item.project_id if item.project_id is not None else tx.project_id,
+                        project_id=item.project_id
+                        if item.project_id is not None
+                        else tx.project_id,
                         item_name=item.item_name.strip(),
                         quantity=item.quantity,
                         price=item.price,
@@ -207,3 +240,24 @@ class TransactionService:
         if tx is None:
             raise ValueError(f"Transaction with id={transaction_id} not found.")
         return tx
+
+    async def get_bot_daily_tx_count(self, user_id: int) -> int:
+        now_kyiv = get_local_now()
+        start_of_day = datetime.combine(now_kyiv.date(), time.min)
+        stmt = select(func.count(Transaction.id)).where(
+            Transaction.user_id == user_id,
+            Transaction.source == TransactionSource.BOT,
+            Transaction.created_at >= start_of_day,
+        )
+        result = await self.session.execute(stmt)
+        return int(result.scalar_one() or 0)
+
+    async def ensure_bot_daily_limit(
+        self, user_id: int, incoming_count: int = 1
+    ) -> None:
+        used = await self.get_bot_daily_tx_count(user_id)
+        if used + incoming_count > BOT_DAILY_TX_LIMIT:
+            raise BotDailyLimitExceededError(
+                f"Перевищено денний ліміт операцій через бот ({used}/{BOT_DAILY_TX_LIMIT}). "
+                f"Спробуйте завтра або додайте запис через веб-кабінет."
+            )

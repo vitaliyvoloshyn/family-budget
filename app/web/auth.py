@@ -48,7 +48,7 @@ def validate_telegram_init_data(init_data: str, bot_token: str) -> dict:
 
 async def get_current_web_user(
     x_telegram_init_data: str | None = Header(default=None),
-    session: AsyncSession = Depends(get_db_session),
+    session: AsyncSession = Depends(get_db_session),  # noqa: B008
 ) -> User:
     if not x_telegram_init_data:
         raise HTTPException(
@@ -57,9 +57,7 @@ async def get_current_web_user(
         )
 
     try:
-        tg_user = validate_telegram_init_data(
-            x_telegram_init_data, settings.bot_token
-        )
+        tg_user = validate_telegram_init_data(x_telegram_init_data, settings.bot_token)
     except Exception as exc:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,

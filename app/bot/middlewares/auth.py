@@ -5,12 +5,11 @@ from aiogram import BaseMiddleware
 from aiogram.types import CallbackQuery, Message, TelegramObject
 from sqlalchemy import select
 
-from app.config import settings
 from app.db.base import AsyncSessionLocal
-from app.db.models import User, UserRole
+from app.db.models import User
 
 
-class AuthMiddleware(BaseMiddleware):
+class DatabaseAuthMiddleware(BaseMiddleware):
     async def __call__(
         self,
         handler: Callable[[TelegramObject, dict[str, Any]], Awaitable[Any]],
@@ -18,28 +17,36 @@ class AuthMiddleware(BaseMiddleware):
         data: dict[str, Any],
     ) -> Any:
         tg_user = data.get("event_from_user")
-        if tg_user is None or tg_user.id not in settings.allowed_telegram_ids:
-            if isinstance(event, Message):
-                await event.answer("⛔ Доступ заборонено. Це приватний бот сім'ї.")
-            elif isinstance(event, CallbackQuery):
-                await event.answer("⛔ Доступ заборонено.", show_alert=True)
+        if tg_user is None:
             return None
 
         async with AsyncSessionLocal() as session:
             stmt = select(User).where(User.telegram_id == tg_user.id)
-            result = await session.execute(stmt)
-            db_user = result.scalar_one_or_none()
+            db_user = (await session.execute(stmt)).scalar_one_or_none()
 
             if db_user is None:
-                role = UserRole.ADMIN if tg_user.id == settings.admin_id else UserRole.MEMBER
-                db_user = User(
-                    telegram_id=tg_user.id,
-                    name=tg_user.full_name or f"User {tg_user.id}",
-                    role=role,
+                hint_text = (
+                    "⛔ Ваш Telegram акаунт ще не прив'язаний до сімейного бюджету.\n\n"
+                    f"Ваш Telegram ID: <code>{tg_user.id}</code>\n"
+                    "Вкажіть цей ID під час реєстрації або в налаштуваннях профілю у веб-кабінеті."
                 )
-                session.add(db_user)
-                await session.commit()
-                await session.refresh(db_user)
+                if isinstance(event, Message):
+                    await event.answer(hint_text, parse_mode="HTML")
+                elif isinstance(event, CallbackQuery):
+                    await event.answer(
+                        "Акаунт не прив'язано до системи.", show_alert=True
+                    )
+                return None
+
+            if db_user.is_bot_blocked:
+                blocked_text = (
+                    "🔒 Доступ до Telegram-бота заблоковано адміністратором сім'ї."
+                )
+                if isinstance(event, Message):
+                    await event.answer(blocked_text)
+                elif isinstance(event, CallbackQuery):
+                    await event.answer(blocked_text, show_alert=True)
+                return None
 
             data["session"] = session
             data["db_user"] = db_user

@@ -1,4 +1,4 @@
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query
@@ -7,8 +7,17 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.base import get_db_session
-from app.db.models import Budget, Project, Transaction, TransactionType, User
+from app.db.models import (
+    Budget,
+    ExchangeRate,
+    ExchangeRateHistory,
+    Project,
+    Transaction,
+    TransactionType,
+    User,
+)
 from app.services.analytics_service import AnalyticsService
+from app.services.currency_service import CurrencyService
 from app.web.routers.auth import get_current_web_user
 
 router = APIRouter(prefix="/api/analytics", tags=["analytics"])
@@ -220,3 +229,153 @@ async def get_monthly_budgets(
         }
         for b in budgets
     ]
+
+
+@router.get("/currencies")
+async def get_currencies_overview(
+    _current_user: Annotated[User, Depends(get_current_web_user)],
+    period: str = Query(default="1m", pattern="^(7d|1m|3m|1y|all)$"),
+    session: AsyncSession = Depends(get_db_session),  # noqa: B008
+) -> list[dict]:
+    currency_service = CurrencyService(session)
+    system_codes = sorted(await currency_service.get_system_currencies())
+
+    rates_stmt = select(ExchangeRate).where(
+        ExchangeRate.currency_code.in_(system_codes)
+    )
+    current_rates = {
+        r.currency_code: r for r in (await session.execute(rates_stmt)).scalars().all()
+    }
+
+    days_map = {"7d": 7, "1m": 30, "3m": 90, "1y": 365, "all": 3650}
+    date_from = date.today() - timedelta(days=days_map[period])
+
+    results = []
+    for code in system_codes:
+        rate_obj = current_rates.get(code)
+        if not rate_obj:
+            continue
+
+        hist_stmt = (
+            select(ExchangeRateHistory)
+            .where(
+                ExchangeRateHistory.currency_code == code,
+                ExchangeRateHistory.rate_date >= date_from,
+            )
+            .order_by(ExchangeRateHistory.rate_date.asc())
+        )
+        history_rows = list((await session.execute(hist_stmt)).scalars().all())
+        history_points = [
+            {
+                "date": h.rate_date.isoformat(),
+                "rate": float(h.rate_to_uah),
+            }
+            for h in history_rows
+        ]
+
+        current_val = float(rate_obj.rate_to_uah)
+        first_val = history_points[0]["rate"] if history_points else current_val
+        diff = round(current_val - first_val, 4)
+        diff_pct = round((diff / first_val) * 100, 2) if first_val else 0.0
+
+        results.append(
+            {
+                "currency_code": code,
+                "rate_to_uah": current_val,
+                "source": rate_obj.source,
+                "updated_at": rate_obj.updated_at.isoformat(),
+                "change_abs": diff,
+                "change_pct": diff_pct,
+                "history": history_points,
+            }
+        )
+
+    return results
+
+
+@router.post("/currencies/sync")
+async def force_sync_currencies(
+    _current_user: Annotated[User, Depends(get_current_web_user)],
+    session: AsyncSession = Depends(get_db_session),  # noqa: B008
+) -> dict:
+    currency_service = CurrencyService(session)
+    rates = await currency_service.sync_rates()
+    await currency_service.ensure_history_backfilled(days=365)
+    await session.commit()
+    return {"status": "ok", "synced": {k: float(v) for k, v in rates.items()}}
+
+
+@router.get("/pnl")
+async def get_pnl_analytics(
+    current_user: Annotated[User, Depends(get_current_web_user)],
+    year: int | None = Query(default=None, ge=2020, le=2100),
+    month: int | None = Query(default=None, ge=1, le=12),
+    exclude_projects: bool = Query(default=False),
+    session: AsyncSession = Depends(get_db_session),  # noqa: B008
+) -> dict:
+    now = datetime.now()
+    target_year = year or now.year
+    target_month = month or now.month
+    analytics = AnalyticsService(session)
+    return await analytics.get_pnl_report(
+        viewer_user_id=current_user.id,
+        year=target_year,
+        month=target_month,
+        exclude_projects=exclude_projects,
+    )
+
+
+@router.get("/category-matrix")
+async def get_category_matrix_report(
+    current_user: Annotated[User, Depends(get_current_web_user)],
+    year: int | None = Query(default=None, ge=2020, le=2100),
+    tx_type: TransactionType = Query(default=TransactionType.EXPENSE),  # noqa: B008
+    exclude_projects: bool = Query(default=False),
+    session: AsyncSession = Depends(get_db_session),  # noqa: B008
+) -> dict:
+    target_year = year or datetime.now().year
+    analytics = AnalyticsService(session)
+    return await analytics.get_category_monthly_matrix(
+        viewer_user_id=current_user.id,
+        year=target_year,
+        tx_type=tx_type,
+        exclude_projects=exclude_projects,
+    )
+
+
+@router.get("/top-expenses")
+async def get_top_expenses_report(
+    current_user: Annotated[User, Depends(get_current_web_user)],
+    year: int | None = Query(default=None, ge=2020, le=2100),
+    month: int | None = Query(default=None, ge=1, le=12),
+    exclude_projects: bool = Query(default=False),
+    session: AsyncSession = Depends(get_db_session),  # noqa: B008
+) -> dict:
+    target_year = year or datetime.now().year
+    analytics = AnalyticsService(session)
+    return await analytics.get_top_expenses_pareto(
+        viewer_user_id=current_user.id,
+        year=target_year,
+        month=month,
+        exclude_projects=exclude_projects,
+    )
+
+
+@router.get("/top-expenses/{category_id}/drilldown")
+async def get_top_expense_category_drilldown(
+    category_id: int,
+    current_user: Annotated[User, Depends(get_current_web_user)],
+    year: int | None = Query(default=None, ge=2020, le=2100),
+    month: int | None = Query(default=None, ge=1, le=12),
+    exclude_projects: bool = Query(default=False),
+    session: AsyncSession = Depends(get_db_session),  # noqa: B008
+) -> dict:
+    target_year = year or datetime.now().year
+    analytics = AnalyticsService(session)
+    return await analytics.get_category_drilldown(
+        viewer_user_id=current_user.id,
+        root_category_id=category_id,
+        year=target_year,
+        month=month,
+        exclude_projects=exclude_projects,
+    )

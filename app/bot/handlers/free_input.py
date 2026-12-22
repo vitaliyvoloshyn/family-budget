@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 
 from aiogram import Bot, F, Router
+from aiogram.filters import CommandStart
 from aiogram.types import CallbackQuery, Message
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -14,10 +15,16 @@ from app.bot.keyboards.inline import (
     get_account_selection_keyboard,
     get_draft_confirmation_keyboard,
 )
+from app.bot.keyboards.reply import (
+    BTN_QUICK_EXPENSE,
+    BTN_SCAN_QR,
+    get_main_reply_keyboard,
+)
 from app.db.models import (
     Account,
     AccountType,
     Category,
+    TransactionSource,
     TransactionType,
     User,
 )
@@ -25,6 +32,7 @@ from app.services.account_service import AccountService
 from app.services.budget_service import BudgetService
 from app.services.gemini_service import GeminiService, ParsedOperation
 from app.services.transaction_service import (
+    BotDailyLimitExceededError,
     TransactionCreateInput,
     TransactionItemInput,
     TransactionService,
@@ -44,6 +52,37 @@ class OperationDraft:
 DRAFTS: dict[str, OperationDraft] = {}
 
 
+@router.message(CommandStart())
+async def handle_start(message: Message, db_user: User) -> None:
+    await message.answer(
+        f"👋 Вітаю, <b>{db_user.name}</b>!\n"
+        "Бот працює в режимі швидкого внесення витрат і доходів.\n\n"
+        "• Надішліть <b>текст</b> (напр. <code>Кава 95</code> або список)\n"
+        "• Запишіть <b>голосове повідомлення</b>\n"
+        "• Відправте <b>фото або PDF чека</b>",
+        reply_markup=get_main_reply_keyboard(),
+        parse_mode="HTML",
+    )
+
+
+@router.message(F.text == BTN_SCAN_QR)
+async def handle_scan_button(message: Message) -> None:
+    await message.answer(
+        "📷 Надішліть фотографію фіскального чека або PDF-квитанцію прямо в цей чат.",
+        reply_markup=get_main_reply_keyboard(),
+    )
+
+
+@router.message(F.text == BTN_QUICK_EXPENSE)
+async def handle_quick_expense_button(message: Message) -> None:
+    await message.answer(
+        "✍️ Напишіть витрату чи дохід текстом або надиктуйте голосовим повідомленням.\n"
+        "Наприклад: <code>Продукти 450</code> або <code>Таксі 180, кава 85</code>.",
+        reply_markup=get_main_reply_keyboard(),
+        parse_mode="HTML",
+    )
+
+
 @router.message(F.voice)
 async def handle_voice_input(
     message: Message,
@@ -52,6 +91,13 @@ async def handle_voice_input(
     db_user: User,
 ) -> None:
     if not message.voice:
+        return
+
+    tx_service = TransactionService(session)
+    try:
+        await tx_service.ensure_bot_daily_limit(db_user.id, incoming_count=1)
+    except BotDailyLimitExceededError as exc:
+        await message.answer(f"⛔ {exc}")
         return
 
     wait_msg = await message.answer("🎙️ Розпізнаю голосове повідомлення...")
@@ -82,6 +128,13 @@ async def handle_text_input(
     if not message.text:
         return
 
+    tx_service = TransactionService(session)
+    try:
+        await tx_service.ensure_bot_daily_limit(db_user.id, incoming_count=1)
+    except BotDailyLimitExceededError as exc:
+        await message.answer(f"⛔ {exc}")
+        return
+
     wait_msg = await message.answer("⏳ Аналізую запис...")
     try:
         categories = await _get_all_categories(session)
@@ -108,6 +161,15 @@ async def _process_parsed_operations(
         )
         return
 
+    tx_service = TransactionService(session)
+    try:
+        await tx_service.ensure_bot_daily_limit(
+            db_user.id, incoming_count=len(operations)
+        )
+    except BotDailyLimitExceededError as exc:
+        await status_msg.edit_text(f"⛔ {exc}")
+        return
+
     acc_service = AccountService(session)
     accounts = await acc_service.get_visible_accounts(
         user_id=db_user.id,
@@ -115,7 +177,7 @@ async def _process_parsed_operations(
     )
     if not accounts:
         await status_msg.edit_text(
-            "⚠️ Спочатку створіть хоча б один рахунок (картку або готівку)."
+            "⚠️ Спочатку створіть хоча б один рахунок (картку або готівку) у веб-кабінеті."
         )
         return
 
@@ -132,8 +194,7 @@ async def _process_parsed_operations(
         operations=operations,
     )
 
-    text = await _render_draft_card(
-        session=session,
+    text = _render_draft_card(
         draft=DRAFTS[draft_id],
         account=default_account,
         categories=categories,
@@ -212,7 +273,7 @@ async def handle_select_account(
 
     draft.account_id = account.id
     categories = await _get_all_categories(session)
-    text = await _render_draft_card(session, draft, account, categories)
+    text = _render_draft_card(draft, account, categories)
 
     if callback.message:
         await callback.message.edit_text(  # type: ignore
@@ -232,8 +293,16 @@ async def _commit_draft(
 ) -> None:
     tx_service = TransactionService(session)
     budget_service = BudgetService(session)
-    categories = {c.id: c for c in await _get_all_categories(session)}
 
+    try:
+        await tx_service.ensure_bot_daily_limit(
+            db_user.id, incoming_count=len(draft.operations)
+        )
+    except BotDailyLimitExceededError as exc:
+        await callback.answer(str(exc), show_alert=True)
+        return
+
+    categories = {c.id: c for c in await _get_all_categories(session)}
     saved_lines: list[str] = []
     warnings: list[str] = []
     checked_categories: set[int] = set()
@@ -251,6 +320,7 @@ async def _commit_draft(
                 account_id=draft.account_id,
                 user_id=db_user.id,
                 tx_type=tx_type,
+                source=TransactionSource.BOT,
                 amount=amount,
                 merchant=op.merchant,
                 items=[
@@ -274,17 +344,21 @@ async def _commit_draft(
             status = await budget_service.get_category_status(op.category_id)
             if status and status.percent_used >= Decimal("100.0"):
                 warnings.append(
-                    f"🚨 Ліміт категорії «{status.category_name}» вичерпано ({status.percent_used}%)!"
+                    f"🚨 Ліміт категорії «{status.category_name}» вичерпано!"
                 )
             elif status and status.percent_used >= Decimal("80.0"):
                 warnings.append(
-                    f"⚠️ Використано {status.percent_used}% бюджету «{status.category_name}»."
+                    f"⚠️ Використано понад 80% бюджету «{status.category_name}»."
                 )
 
     await session.commit()
     DRAFTS.pop(draft_id, None)
 
-    result_text = "✅ <b>Збережено в бюджет:</b>\n\n" + "\n".join(saved_lines)
+    used_today = await tx_service.get_bot_daily_tx_count(db_user.id)
+    result_text = (
+        f"✅ <b>Збережено в бюджет</b> (операцій сьогодні: {used_today}/10):\n\n"
+        + "\n".join(saved_lines)
+    )
     if warnings:
         result_text += "\n\n" + "\n".join(warnings)
 
@@ -293,14 +367,12 @@ async def _commit_draft(
     await callback.answer("Збережено!")
 
 
-async def _render_draft_card(
-    session: AsyncSession,
+def _render_draft_card(
     draft: OperationDraft,
     account: Account,
     categories: list[Category],
 ) -> str:
     cat_map = {c.id: c for c in categories}
-    budget_service = BudgetService(session)
 
     lines: list[str] = [
         "🧾 <b>Перевірте розпізнані операції:</b>",
@@ -317,11 +389,6 @@ async def _render_draft_card(
         )
         lines.append(f"   Категорія: {cat_name}")
 
-        if op.type == "expense":
-            status = await budget_service.get_category_status(op.category_id)
-            if status is not None:
-                rem = status.remaining - amount
-                lines.append(f"   🎯 Залишок ліміту після операції: {rem:,.2f} UAH")
     return "\n".join(lines)
 
 

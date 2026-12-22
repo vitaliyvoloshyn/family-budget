@@ -6,8 +6,10 @@ services:
         env_file:
             - .env
         environment:
-            DATABASE_URL: sqlite+aiosqlite:///./data/family_budget.db
+            DATABASE_URL: sqlite+aiosqlite:///./data/budget.db
         volumes:
             - ./data:/app/data
+            - ./app/web/static:/app/app/web/static:ro
+            - ./app/web/templates:/app/app/web/templates:ro
         ports:
             - "8050:8050"

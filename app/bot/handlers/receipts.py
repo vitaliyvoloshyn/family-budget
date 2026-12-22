@@ -24,6 +24,7 @@ from app.db.models import (
     AccountType,
     Category,
     Transaction,
+    TransactionSource,
     TransactionType,
     User,
 )
@@ -31,6 +32,7 @@ from app.services.account_service import AccountService
 from app.services.budget_service import BudgetService
 from app.services.gemini_service import GeminiService
 from app.services.transaction_service import (
+    BotDailyLimitExceededError,
     TransactionCreateInput,
     TransactionItemInput,
     TransactionService,
@@ -71,6 +73,13 @@ async def handle_receipt_photo(
     if not message.photo:
         return
 
+    tx_service = TransactionService(session)
+    try:
+        await tx_service.ensure_bot_daily_limit(db_user.id, incoming_count=1)
+    except BotDailyLimitExceededError as exc:
+        await message.answer(f"⛔ {exc}")
+        return
+
     wait_msg = await message.answer("🤖 Розпізнаю чек на фото...")
     buffer = io.BytesIO()
     await bot.download(message.photo[-1], destination=buffer)
@@ -101,6 +110,13 @@ async def handle_receipt_document(
     is_image = mime.startswith("image/")
 
     if not is_pdf and not is_image:
+        return
+
+    tx_service = TransactionService(session)
+    try:
+        await tx_service.ensure_bot_daily_limit(db_user.id, incoming_count=1)
+    except BotDailyLimitExceededError as exc:
+        await message.answer(f"⛔ {exc}")
         return
 
     resolved_mime = "application/pdf" if is_pdf else (mime or "image/jpeg")
@@ -157,7 +173,7 @@ async def _process_receipt_media(
     )
     if not accounts:
         await status_msg.edit_text(
-            "⚠️ Спочатку створіть хоча б один рахунок (картку або готівку)."
+            "⚠️ Спочатку створіть хоча б один рахунок (картку або готівку) у веб-кабінеті."
         )
         return
 
@@ -263,7 +279,7 @@ async def handle_receipt_account_select(
 ) -> None:
     draft = RECEIPT_DRAFTS.get(callback_data.draft_id)
     if draft is None or draft.user_id != db_user.id:
-        await callback.answer("Чернетка застаріла.", show_alert=True)
+        await callback.answer("Чернетка чека застаріла.", show_alert=True)
         return
 
     draft.account_id = callback_data.account_id
@@ -280,7 +296,7 @@ async def handle_receipt_item_edit(
 ) -> None:
     draft = RECEIPT_DRAFTS.get(callback_data.draft_id)
     if draft is None or draft.user_id != db_user.id:
-        await callback.answer("Чернетка застаріла.", show_alert=True)
+        await callback.answer("Чернетка чека застаріла.", show_alert=True)
         return
 
     item = draft.items[callback_data.item_index]
@@ -307,7 +323,7 @@ async def handle_receipt_item_category(
 ) -> None:
     draft = RECEIPT_DRAFTS.get(callback_data.draft_id)
     if draft is None or draft.user_id != db_user.id:
-        await callback.answer("Чернетка застаріла.", show_alert=True)
+        await callback.answer("Чернетка чека застаріла.", show_alert=True)
         return
 
     draft.items[callback_data.item_index].category_id = callback_data.category_id
@@ -344,6 +360,12 @@ async def _commit_receipt(
     tx_service = TransactionService(session)
     budget_service = BudgetService(session)
 
+    try:
+        await tx_service.ensure_bot_daily_limit(db_user.id, incoming_count=1)
+    except BotDailyLimitExceededError as exc:
+        await callback.answer(str(exc), show_alert=True)
+        return
+
     tx_items = [
         TransactionItemInput(
             category_id=item.category_id,
@@ -359,6 +381,7 @@ async def _commit_receipt(
             account_id=draft.account_id,
             user_id=db_user.id,
             tx_type=TransactionType.EXPENSE,
+            source=TransactionSource.BOT,
             amount=draft.total_amount,
             merchant=draft.merchant,
             receipt_url=draft.receipt_url,
@@ -370,19 +393,18 @@ async def _commit_receipt(
     for cat_id in {item.category_id for item in draft.items}:
         status = await budget_service.get_category_status(cat_id)
         if status and status.percent_used >= Decimal("100.0"):
-            warnings.append(
-                f"🚨 Ліміт «{status.category_name}» вичерпано ({status.percent_used}%)!"
-            )
+            warnings.append(f"🚨 Ліміт категорії «{status.category_name}» вичерпано!")
         elif status and status.percent_used >= Decimal("80.0"):
             warnings.append(
-                f"⚠️ Використано {status.percent_used}% бюджету «{status.category_name}»."
+                f"⚠️ Використано понад 80% бюджету «{status.category_name}»."
             )
 
     await session.commit()
     RECEIPT_DRAFTS.pop(draft_id, None)
 
+    used_today = await tx_service.get_bot_daily_tx_count(db_user.id)
     msg_text = (
-        f"✅ <b>Чек збережено!</b>\n"
+        f"✅ <b>Чек збережено!</b> (операцій сьогодні: {used_today}/10)\n"
         f"🏪 {draft.merchant} — <b>-{draft.total_amount:.2f} UAH</b> "
         f"({len(draft.items)} поз.)"
     )
@@ -406,7 +428,7 @@ def _render_receipt_summary(
 
     lines: list[str] = [
         f"🧾 <b>Чек: {draft.merchant}</b>",
-        f"💳 Рахунок: <b>{account.name}</b> ({account.currency})",
+        f"💳 Рахунок: <b>{account.name}</b> ({account.currency})\n",
         f"💰 Сума до сплати: <b>{draft.total_amount:.2f} UAH</b>\n",
         "📊 <b>Розподіл за категоріями:</b>",
     ]

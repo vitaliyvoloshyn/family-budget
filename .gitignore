@@ -21,3 +21,4 @@ data/
 # IDE
 .vscode/
 .idea/
+data_backup_*/

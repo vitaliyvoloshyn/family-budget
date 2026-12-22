@@ -1,7 +1,6 @@
+import hashlib
 from decimal import Decimal
 from typing import Literal
-import hashlib
-
 
 from google import genai
 from google.genai import types
@@ -16,8 +15,12 @@ class VisionReceiptItem(BaseModel):
     clean_name: str = Field(
         description="Зрозуміла нормалізована назва товару чи послуги українською мовою без касових скорочень."
     )
-    quantity: float = Field(default=1.0, description="Кількість товару (за замовчуванням 1.0).")
-    price: float = Field(description="Загальна вартість цієї позиції (ціна * кількість з урахуванням знижок).")
+    quantity: float = Field(
+        default=1.0, description="Кількість товару (за замовчуванням 1.0)."
+    )
+    price: float = Field(
+        description="Загальна вартість цієї позиції (ціна * кількість з урахуванням знижок)."
+    )
     category_id: int = Field(
         description="ID найбільш підходящої категорії витрат зі списку доступних категорій."
     )
@@ -29,21 +32,18 @@ class VisionReceiptResult(BaseModel):
     )
     merchant: str = Field(
         default="Магазин",
-        description="Назва магазину, мережі, закладу або банку/обмінника."
+        description="Назва магазину, мережі, закладу або банку/обмінника.",
     )
     fiscal_id: str | None = Field(
         default=None,
-        description="Фіскальний номер чека (ФН ПРРО / ФН РРО та номер чека), якщо видно на чеку."
+        description="Фіскальний номер чека (ФН ПРРО / ФН РРО та номер чека), якщо видно на чеку.",
     )
     total_amount: float = Field(
-        default=0.0,
-        description="Загальна сума до сплати за чеком."
+        default=0.0, description="Загальна сума до сплати за чеком."
     )
     items: list[VisionReceiptItem] = Field(
-        default_factory=list,
-        description="Список усіх товарів/послуг у чеку."
+        default_factory=list, description="Список усіх товарів/послуг у чеку."
     )
-
 
 
 class ParsedOperation(BaseModel):
@@ -73,6 +73,7 @@ class ParsedMessageResult(BaseModel):
         description="Список усіх розпізнаних фінансових операцій із повідомлення.",
     )
 
+
 class CategorizedReceiptItem(BaseModel):
     index: int = Field(
         description="Порядковий індекс товару зі вхідного списку (починаючи з 0)."
@@ -90,7 +91,6 @@ class CategorizedReceiptResult(BaseModel):
         default_factory=list,
         description="Список усіх оброблених позицій чека.",
     )
-
 
 
 class GeminiService:
@@ -343,7 +343,9 @@ class GeminiService:
                 )
                 continue
 
-            cat_id = matched.category_id if matched.category_id in valid_ids else fallback_id
+            cat_id = (
+                matched.category_id if matched.category_id in valid_ids else fallback_id
+            )
             result.append(
                 CategorizedReceiptItem(
                     index=idx,

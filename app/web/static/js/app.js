@@ -550,13 +550,8 @@ async function openAccountDetails(accId) {
         }
 
         const sourceBadge = {
-            telegram_text: "🤖 Бот",
-            telegram_voice: "🎙️ Голос",
-            telegram_receipt: "📸 Чек",
+            bot: "🤖 Бот",
             web: "🌐 Веб",
-            mono_api: "🏦 Монобанк",
-            mono_statement: "📄 Виписка",
-            system: "⚙️ Система",
         };
 
         const projMap = Object.fromEntries(

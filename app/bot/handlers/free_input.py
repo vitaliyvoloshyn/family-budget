@@ -15,11 +15,6 @@ from app.bot.keyboards.inline import (
     get_account_selection_keyboard,
     get_draft_confirmation_keyboard,
 )
-from app.bot.keyboards.reply import (
-    BTN_QUICK_EXPENSE,
-    BTN_SCAN_QR,
-    get_main_reply_keyboard,
-)
 from app.db.models import (
     Account,
     AccountType,
@@ -60,25 +55,6 @@ async def handle_start(message: Message, db_user: User) -> None:
         "• Надішліть <b>текст</b> (напр. <code>Кава 95</code> або список)\n"
         "• Запишіть <b>голосове повідомлення</b>\n"
         "• Відправте <b>фото або PDF чека</b>",
-        reply_markup=get_main_reply_keyboard(),
-        parse_mode="HTML",
-    )
-
-
-@router.message(F.text == BTN_SCAN_QR)
-async def handle_scan_button(message: Message) -> None:
-    await message.answer(
-        "📷 Надішліть фотографію фіскального чека або PDF-квитанцію прямо в цей чат.",
-        reply_markup=get_main_reply_keyboard(),
-    )
-
-
-@router.message(F.text == BTN_QUICK_EXPENSE)
-async def handle_quick_expense_button(message: Message) -> None:
-    await message.answer(
-        "✍️ Напишіть витрату чи дохід текстом або надиктуйте голосовим повідомленням.\n"
-        "Наприклад: <code>Продукти 450</code> або <code>Таксі 180, кава 85</code>.",
-        reply_markup=get_main_reply_keyboard(),
         parse_mode="HTML",
     )
 

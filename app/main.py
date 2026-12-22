@@ -7,7 +7,7 @@ from pathlib import Path
 import uvicorn
 from aiogram import Bot, Dispatcher
 from fastapi import FastAPI
-from fastapi.responses import HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.bot.handlers import free_input, receipts
@@ -122,6 +122,11 @@ async def serve_webapp() -> HTMLResponse:
     if not WEBAPP_HTML_PATH.exists():
         return HTMLResponse("<h1>WebApp template not found</h1>", status_code=404)
     return HTMLResponse(WEBAPP_HTML_PATH.read_text(encoding="utf-8"))
+
+
+@app.get("/favicon.ico", include_in_schema=False)
+async def favicon() -> FileResponse:
+    return FileResponse(settings.favicon_path, media_type="image/svg+xml")
 
 
 @app.get("/health")

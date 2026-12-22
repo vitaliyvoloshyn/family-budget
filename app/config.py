@@ -15,12 +15,12 @@ class Settings(BaseSettings):
 
     # Час автовидалення повідомлень у приватному чаті бота (у секундах)
     bot_auto_delete_seconds: int = 120
-
+    favicon_path: Path = BASE_DIR / "app" / "web" / "static" / "favicon.svg"
     webapp_url: str = "http://localhost:8000"
     host: str = "0.0.0.0"
     port: int = 8000
 
-    database_url: str = f"sqlite+aiosqlite:///{BASE_DIR / 'data' / 'budget.db'}"
+    database_url: str = f"sqlite+aiosqlite:///{BASE_DIR / 'app' / 'data' / 'budget.db'}"
 
     gemini_api_key: str
 

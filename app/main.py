@@ -2,9 +2,7 @@ import asyncio
 import logging
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
-from datetime import datetime, timedelta
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
 import uvicorn
 from aiogram import Bot, Dispatcher
@@ -19,33 +17,13 @@ from app.db.base import AsyncSessionLocal
 from app.db.seed import run_seed
 from app.services.analytics_service import AnalyticsService
 from app.services.currency_service import CurrencyService
-from app.web.routers import analytics, auth, dashboard
+from app.services.scheduler_service import setup_scheduler
 
-
-async def daily_currency_sync_worker() -> None:
-    kyiv_tz = ZoneInfo("Europe/Kyiv")
-    while True:
-        now = datetime.now(kyiv_tz)
-        next_run = now.replace(hour=9, minute=5, second=0, microsecond=0)
-        if next_run <= now:
-            next_run += timedelta(days=1)
-
-        sleep_seconds = (next_run - now).total_seconds()
-        logger.info(
-            "Наступне автоматичне оновлення курсів валют о %s", next_run.isoformat()
-        )
-        await asyncio.sleep(sleep_seconds)
-
-        async with AsyncSessionLocal() as session:
-            try:
-                currency_service = CurrencyService(session)
-                await currency_service.sync_rates()
-                analytics_service = AnalyticsService(session)
-                await analytics_service.create_net_worth_snapshot()
-                await session.commit()
-                logger.info("Щоденні курси валют успішно оновлено.")
-            except Exception as exc:  # noqa: BLE001
-                logger.warning("Помилка щоденного оновлення курсів: %s", exc)
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
+)
+logger = logging.getLogger(__name__)
 
 
 async def init_currencies_background() -> None:
@@ -62,13 +40,6 @@ async def init_currencies_background() -> None:
             logger.info("Історію та курси валют синхронізовано.")
         except Exception as exc:  # noqa: BLE001
             logger.warning("Не вдалося оновити курси валют: %s", exc)
-
-
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
-)
-logger = logging.getLogger(__name__)
 
 
 def create_bot_and_dispatcher() -> tuple[Bot, Dispatcher]:
@@ -99,22 +70,23 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:  # noqa: UP043
             handle_signals=False,
         )
     )
-    currency_task = asyncio.create_task(daily_currency_sync_worker())
-    logger.info("Telegram bot polling & currency scheduler started.")
+
+    scheduler = setup_scheduler(bot)
+    scheduler.start()
+    logger.info("Telegram bot polling & APScheduler (currencies + backups) started.")
 
     try:
         yield
     finally:
         logger.info("Shutting down background tasks...")
-        currency_task.cancel()
+        scheduler.shutdown(wait=False)
         if dp._running:  # type: ignore
             await dp.stop_polling()
         polling_task.cancel()
-        for task in (polling_task, currency_task):
-            try:
-                await asyncio.wait_for(task, timeout=3.0)
-            except asyncio.CancelledError, TimeoutError:
-                pass
+        try:
+            await asyncio.wait_for(polling_task, timeout=3.0)
+        except asyncio.CancelledError, TimeoutError:
+            pass
         await bot.session.close()
 
 
@@ -127,6 +99,8 @@ app = FastAPI(
 )
 
 app.mount("/static", StaticFiles(directory="app/web/static"), name="static")
+
+from app.web.routers import analytics, auth, dashboard
 
 app.include_router(dashboard.router)
 app.include_router(auth.router)

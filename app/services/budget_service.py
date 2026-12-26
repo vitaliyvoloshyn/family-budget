@@ -75,7 +75,7 @@ class BudgetService:
         spent = Decimal(str(spent_res.scalar_one()))
 
         remaining = budget.planned_amount - spent
-        percent_used = (spent / budget.planned_amount * Decimal("100")).quantize(
+        percent_used = (spent / budget.planned_amount * Decimal(100)).quantize(
             Decimal("0.1")
         )
 

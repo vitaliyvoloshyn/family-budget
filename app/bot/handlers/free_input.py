@@ -208,7 +208,7 @@ async def handle_draft_action(
         acc_service = AccountService(session)
         accounts = await acc_service.get_visible_accounts(
             user_id=db_user.id,
-            account_types=[AccountType.CARD, AccountType.CASH, AccountType.SAVINGS],
+            account_types=[AccountType.CARD, AccountType.CASH],
         )
         if callback.message:
             await callback.message.edit_reply_markup(  # type: ignore

@@ -4,6 +4,7 @@ from datetime import datetime
 from decimal import Decimal
 
 import matplotlib
+
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from sqlalchemy import extract, func, select
@@ -50,7 +51,10 @@ class ChartService:
         rows = result.all()
 
         if not rows:
-            return None, f"За {target_month:02d}.{target_year} витрат ще не зафіксовано."
+            return (
+                None,
+                f"За {target_month:02d}.{target_year} витрат ще не зафіксовано.",
+            )
 
         grouped_by_root: dict[str, Decimal] = {}
         for cat_id, raw_total in rows:
@@ -63,11 +67,12 @@ class ChartService:
             grouped_by_root[name] = grouped_by_root.get(name, Decimal("0.00")) + amount
 
         if not grouped_by_root:
-            return None, f"За {target_month:02d}.{target_year} витрат ще не зафіксовано."
+            return (
+                None,
+                f"За {target_month:02d}.{target_year} витрат ще не зафіксовано.",
+            )
 
-        sorted_items = sorted(
-            grouped_by_root.items(), key=lambda x: x[1], reverse=True
-        )
+        sorted_items = sorted(grouped_by_root.items(), key=lambda x: x[1], reverse=True)
         total_sum = sum((val for _, val in sorted_items), Decimal("0.00"))
 
         labels = [name for name, _ in sorted_items]
@@ -81,9 +86,11 @@ class ChartService:
             f"{target_month:02d}.{target_year}",
         )
 
-        lines = [f"📈 <b>Витрати за {target_month:02d}.{target_year}: {total_sum:,.2f} UAH</b>\n"]
+        lines = [
+            f"📈 <b>Витрати за {target_month:02d}.{target_year}: {total_sum:,.2f} UAH</b>\n"
+        ]
         for name, val in sorted_items:
-            pct = (val / total_sum * Decimal("100")).quantize(Decimal("0.1"))
+            pct = (val / total_sum * Decimal(100)).quantize(Decimal("0.1"))
             lines.append(f"• {name}: <b>{val:,.2f} UAH</b> ({pct}%)")
 
         return png_bytes, "\n".join(lines)

@@ -1380,52 +1380,7 @@ function renderAnalyticsUI(pnl) {
 }
 
 function renderPlanningTab() {
-    const expCats = (state.overview.categories || []).filter(
-        (c) => c.type === "expense",
-    );
-    const budgetMap = Object.fromEntries(
-        (state.budgets || []).map((b) => [b.category_id, b.limit_amount]),
-    );
-    const spentMap = {};
-    state.transactions
-        .filter((t) => t.type === "expense")
-        .forEach((tx) => {
-            (tx.items || []).forEach((it) => {
-                spentMap[it.category_id] =
-                    (spentMap[it.category_id] || 0) + Number(it.price || 0);
-            });
-        });
-
-    document.getElementById("budgets-list").innerHTML = expCats.length
-        ? expCats
-              .map((c) => {
-                  const limit = Number(budgetMap[c.id] || 0);
-                  const spent = Number(spentMap[c.id] || 0);
-                  const pct =
-                      limit > 0
-                          ? Math.min(100, Math.round((spent / limit) * 100))
-                          : 0;
-                  const color =
-                      limit > 0 && spent > limit
-                          ? "var(--red)"
-                          : pct > 80
-                            ? "var(--amber)"
-                            : "var(--accent)";
-                  return `
-                      <div style="padding:12px 0; border-bottom:1px solid var(--border);">
-                        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
-                          <div style="font-weight:600; font-size:14px;">${c.icon || "📁"} ${c.name}</div>
-                          <div style="display:flex; align-items:center; gap:8px;">
-                            <span style="font-size:13px; color:var(--muted);">${fmt(spent)} / ${limit > 0 ? fmt(limit) : "без ліміту"}</span>
-                            <button class="btn btn-ghost btn-sm" onclick="editBudgetLimit(${c.id}, '${c.name.replace(/'/g, "\\'")}', ${limit})">Змінити</button>
-                          </div>
-                        </div>
-                        ${limit > 0 ? `<div class="progress-track"><div class="progress-fill" style="width:${pct}%; background:${color};"></div></div>` : ""}
-                      </div>
-                    `;
-              })
-              .join("")
-        : '<p style="color:var(--muted);font-size:14px;">Категорій витрат ще не створено.</p>';
+    renderBudgets();
 
     const goals = state.overview.goals || [];
     document.getElementById("goals-list").innerHTML = goals.length
@@ -2014,18 +1969,41 @@ async function deleteAccountItem(accId, name) {
     }
 }
 
-function editBudgetLimit(catId, catName, currentLimit) {
+function editBudgetLimit(catId) {
+    const { cats, data } = getBudgetData();
+    const cat = cats.find((c) => c.id === catId);
+    const d = data[catId];
+
     openModal(`
-                <div class="card-header"><h3 style="font-size:18px;font-weight:700;">Ліміт: ${catName}</h3><button class="btn btn-ghost btn-sm" onclick="closeModal()">✕</button></div>
-                <form onsubmit="submitBudgetLimit(event, ${catId})">
-                  <div class="field"><label>Місячний ліміт (UAH)</label><input type="number" step="1" min="0" id="bud-val" class="input" value="${currentLimit}" required /></div>
-                  <button type="submit" class="btn btn-primary btn-full">Зберегти ліміт</button>
-                </form>
-              `);
+      <div class="card-header"><h3 style="font-size:18px;font-weight:700;">Ліміт: ${cat.name}</h3><button class="btn btn-ghost btn-sm" onclick="closeModal()">✕</button></div>
+      <form onsubmit="submitBudgetLimit(event, ${catId})">
+        <div class="field">
+          <label>Місячний ліміт (UAH)</label>
+          <input type="number" step="0.01" min="0" id="bud-val" class="input" value="${d.ownLimit}" required />
+        </div>
+        <p style="font-size:12px; color:var(--muted); margin-bottom:12px;">
+          0 = без власного ліміту.${d.childLimit > 0 ? ` Інакше не менше ${fmt(d.childLimit)} (сума підкатегорій).` : ""}
+        </p>
+        <button type="submit" class="btn btn-primary btn-full">Зберегти ліміт</button>
+      </form>`);
 }
 
 async function submitBudgetLimit(e, catId) {
     e.preventDefault();
+    const value = Number(document.getElementById("bud-val").value);
+    const { cats, data } = getBudgetData({ [catId]: value });
+    for (
+        let c = cats.find((x) => x.id === catId);
+        c;
+        c = cats.find((x) => x.id === c.parent_id)
+    ) {
+        const d = data[c.id];
+        if (d.ownLimit > 0 && d.childLimit > d.ownLimit) {
+            return alert(
+                `«${c.name}»: ліміт ${fmt(d.ownLimit)} менший за суму підкатегорій ${fmt(d.childLimit)}. Збільште його або зменште ліміти підкатегорій.`,
+            );
+        }
+    }
     try {
         await api("/api/dashboard/budgets", {
             method: "POST",
@@ -3431,4 +3409,98 @@ async function setUserBotBlock(userId, blockState, userName) {
     } catch (err) {
         alert(err.message);
     }
+}
+
+function getBudgetData(override = {}) {
+    const cats = (state.overview.categories || []).filter(
+        (c) => c.type === "expense",
+    );
+    const own = {
+        ...Object.fromEntries(
+            (state.budgets || []).map((b) => [
+                b.category_id,
+                Number(b.limit_amount),
+            ]),
+        ),
+        ...override,
+    };
+
+    const spentOwn = {};
+    state.transactions
+        .filter((t) => t.type === "expense")
+        .forEach((tx) =>
+            (tx.items || []).forEach((it) => {
+                spentOwn[it.category_id] =
+                    (spentOwn[it.category_id] || 0) + Number(it.price || 0);
+            }),
+        );
+
+    const data = {};
+    const calc = (c) => {
+        const kids = cats.filter((k) => k.parent_id === c.id).map(calc);
+        const sum = (key) => kids.reduce((s, k) => s + k[key], 0);
+        const ownLimit = own[c.id] || 0;
+        const childLimit = Math.round(sum("limit") * 100) / 100;
+        const spent = (spentOwn[c.id] || 0) + sum("spent");
+        return (data[c.id] = {
+            ownLimit,
+            childLimit,
+            limit: Math.max(ownLimit, childLimit),
+            spent,
+            // витрати, які порівнюються з лімітом
+            covered: ownLimit > 0 ? spent : sum("covered"),
+        });
+    };
+    const roots = cats.filter((c) => !c.parent_id).map(calc);
+    return { cats, data, roots };
+}
+
+function renderBudgets() {
+    const { cats, data, roots } = getBudgetData();
+    const total = (key) => roots.reduce((s, r) => s + r[key], 0);
+
+    const rows = buildCategoryTree(cats)
+        .map((c) => {
+            const d = data[c.id];
+            const pct =
+                d.limit > 0 ? Math.min(100, (d.covered / d.limit) * 100) : 0;
+            const color =
+                d.covered > d.limit
+                    ? "var(--red)"
+                    : pct > 80
+                      ? "var(--amber)"
+                      : "var(--accent)";
+
+            let hint = "";
+            if (d.childLimit > 0) {
+                if (!d.ownLimit) {
+                    hint = "Сума лімітів підкатегорій";
+                    const outside = d.spent - d.covered;
+                    if (outside > 0.005)
+                        hint += ` • поза лімітами: ${fmt(outside)}`;
+                } else if (d.ownLimit < d.childLimit) {
+                    hint = `⚠️ Підкатегорії (${fmt(d.childLimit)}) перевищують ліміт ${fmt(d.ownLimit)}`;
+                } else {
+                    hint = `Нерозподілено: ${fmt(d.ownLimit - d.childLimit)}`;
+                }
+            }
+
+            return `
+          <div style="padding:12px 0 12px ${c.level * 24}px; border-bottom:1px solid var(--border);">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+              <div style="font-weight:${c.level ? 500 : 700}; font-size:14px;">${c.icon || "📁"} ${c.name}</div>
+              <div style="display:flex; align-items:center; gap:8px;">
+                <span style="font-size:13px; color:var(--muted);">${fmt(d.spent)} / ${d.limit > 0 ? fmt(d.limit) : "без ліміту"}</span>
+                <button class="btn btn-ghost btn-sm" onclick="editBudgetLimit(${c.id})">Змінити</button>
+              </div>
+            </div>
+            ${hint ? `<div style="font-size:12px; color:var(--muted);">${hint}</div>` : ""}
+            ${d.limit > 0 ? `<div class="progress-track"><div class="progress-fill" style="width:${pct}%; background:${color};"></div></div>` : ""}
+          </div>`;
+        })
+        .join("");
+
+    document.getElementById("budgets-list").innerHTML = rows
+        ? `<div style="font-weight:700; padding-bottom:8px;">Заплановано: ${fmt(total("limit"))} • Витрачено: ${fmt(total("spent"))}</div>${rows}`
+        : '<p style="color:var(--muted);font-size:14px;">Категорій витрат ще не створено.</p>';
 }
